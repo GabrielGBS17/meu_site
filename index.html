@@ -1,0 +1,482 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Futebol • Scoreboard</title>
+  <link rel="stylesheet" href="./style.css" />
+</head>
+<body>
+  <div class="app">
+    <header class="topbar">
+      <div class="brand">
+        <div class="logo" aria-hidden="true">⚽</div>
+        <div>
+          <div class="brand__title">Futebol Score</div>
+          <div class="brand__subtitle">Inspirado no Sofascore • API api-futebol.com.br</div>
+        </div>
+      </div>
+
+      <div class="controls">
+        <label class="field">
+          <span class="field__label">Competição</span>
+          <select id="leagueSelect" class="field__control" disabled>
+            <option value="">Carregando...</option>
+          </select>
+        </label>
+
+        <label class="field">
+          <span class="field__label">Buscar</span>
+          <input id="searchInput" class="field__control" placeholder="Time, liga, cidade..." />
+        </label>
+      </div>
+    </header>
+
+    <main class="main">
+      <section class="panel">
+        <div class="panel__header">
+          <h2 class="panel__title">Placar ao vivo</h2>
+          <div class="panel__meta">
+            <span class="dot" id="statusDot" aria-hidden="true"></span>
+            <span id="statusText">Conectando...</span>
+          </div>
+        </div>
+
+        <div class="panel__subheader">
+          <div class="tabs" role="tablist" aria-label="Filtro">
+            <button class="tab is-active" type="button" data-tab="all" role="tab">Agora</button>
+            <button class="tab" type="button" data-tab="live" role="tab">Ao vivo</button>
+            <button class="tab" type="button" data-tab="upcoming" role="tab">Próximos</button>
+          </div>
+          <div class="sort">
+            <label class="sort__label">Ordenar</label>
+            <select id="sortSelect" class="sort__control">
+              <option value="startAt_desc">Mais recentes</option>
+              <option value="startAt_asc">Próximos</option>
+            </select>
+          </div>
+        </div>
+
+        <div id="matchesGrid" class="grid" aria-live="polite"></div>
+
+        <div class="empty" id="emptyState" hidden>
+          <div class="empty__title">Nada por aqui</div>
+          <div class="empty__desc">Ajuste o filtro ou aguarde a atualização.</div>
+        </div>
+      </section>
+
+      <aside class="side">
+        <section class="panel panel--sticky">
+          <div class="panel__header">
+            <h2 class="panel__title">Detalhes</h2>
+          </div>
+
+          <div class="matchDetail" id="matchDetail">
+            <div class="skeleton" id="detailSkeleton" aria-hidden="true">
+              <div class="sk-line w-70"></div>
+              <div class="sk-line w-40"></div>
+              <div class="sk-line w-90"></div>
+            </div>
+
+            <div class="detail__content" hidden>
+              <div class="detail__teams">
+                <div class="team" id="detailHome">
+                  <div class="team__name">—</div>
+                  <div class="team__score">—</div>
+                </div>
+                <div class="detail__center">
+                  <div class="minute" id="detailMinute">—</div>
+                  <div class="status">—</div>
+                </div>
+                <div class="team" id="detailAway">
+                  <div class="team__name">—</div>
+                  <div class="team__score">—</div>
+                </div>
+              </div>
+
+              <div class="detail__section">
+                <div class="detail__sectionTitle">Competição</div>
+                <div class="detail__sectionValue" id="detailLeague">—</div>
+              </div>
+
+              <div class="detail__section">
+                <div class="detail__sectionTitle">Data</div>
+                <div class="detail__sectionValue" id="detailDate">—</div>
+              </div>
+
+              <div class="detail__section">
+                <div class="detail__sectionTitle">Ações</div>
+                <div class="detail__actions">
+                  <button class="btn btn--secondary" id="refreshBtn" type="button">Atualizar</button>
+                  <button class="btn" id="openInNewTab" type="button" disabled>Ver no site</button>
+                </div>
+                <div class="smallNote" id="apiHint"></div>
+              </div>
+            </div>
+          </div>
+        </section>
+      </aside>
+    </main>
+
+    <footer class="footer">
+      <span>Feito para funcionar localmente (abrir o HTML). Dependendo da API, alguns endpoints podem variar.</span>
+    </footer>
+  </div>
+
+  <script>
+    /**
+     * Cliente front-end para api-futebol.com.br
+     * Este app tenta descobrir endpoints comuns e exibir um scoreboard.
+     * Se a API exigir chave/token, será necessário adaptar aqui.
+     */
+
+    const API_BASE = 'https://www.api-futebol.com.br/';
+
+    const els = {
+      leagueSelect: document.getElementById('leagueSelect'),
+      searchInput: document.getElementById('searchInput'),
+      matchesGrid: document.getElementById('matchesGrid'),
+      emptyState: document.getElementById('emptyState'),
+      statusDot: document.getElementById('statusDot'),
+      statusText: document.getElementById('statusText'),
+      tabs: document.querySelectorAll('.tab'),
+      sortSelect: document.getElementById('sortSelect'),
+      detailSkeleton: document.getElementById('detailSkeleton'),
+      detailContent: document.querySelector('.detail__content'),
+      detailHome: document.getElementById('detailHome'),
+      detailAway: document.getElementById('detailAway'),
+      detailMinute: document.getElementById('detailMinute'),
+      detailLeague: document.getElementById('detailLeague'),
+      detailDate: document.getElementById('detailDate'),
+      refreshBtn: document.getElementById('refreshBtn'),
+      openInNewTab: document.getElementById('openInNewTab'),
+      apiHint: document.getElementById('apiHint'),
+    };
+
+    let state = {
+      tab: 'all',
+      sort: 'startAt_desc',
+      leagueId: '',
+      query: '',
+      leagues: [],
+      matches: [],
+      selectedMatch: null,
+    };
+
+    function setStatus(text, kind = 'neutral') {
+      els.statusText.textContent = text;
+      els.statusDot.className = 'dot';
+      els.statusDot.classList.add(kind === 'ok' ? 'dot--ok' : kind === 'err' ? 'dot--err' : 'dot--neutral');
+    }
+
+    function fmtDate(input) {
+      if (!input) return '—';
+      const d = new Date(input);
+      if (Number.isNaN(d.getTime())) return String(input);
+      return d.toLocaleString('pt-BR', { dateStyle: 'medium', timeStyle: 'short' });
+    }
+
+    function normalizeStr(s) {
+      return (s ?? '').toString().toLowerCase().normalize('NFD').replace(/\p{Diacritic}/gu, '');
+    }
+
+    function safeText(v) {
+      return v === null || v === undefined || v === '' ? '—' : String(v);
+    }
+
+    function guessMatchFields(m) {
+      // Como a API pode variar, tentamos diferentes chaves.
+      return {
+        id: m.id ?? m.matchId ?? m.jogoId ?? m.eventId ?? m.slug ?? null,
+        leagueId: m.leagueId ?? m.competitionId ?? m.idCampeonato ?? m.campeonatoId ?? null,
+        leagueName: m.leagueName ?? m.competitionName ?? m.campeonato ?? m.nomeCampeonato ?? m.tournament ?? null,
+        homeName: m.home?.name ?? m.timeCasa ?? m.timeMandante ?? m.homeName ?? m.clubeCasa ?? m.local ?? null,
+        awayName: m.away?.name ?? m.timeVisitante ?? m.timeVisitanteNome ?? m.awayName ?? m.clubeVisitante ?? m.visitante ?? null,
+        homeScore: m.home?.score ?? m.placarCasa ?? m.golsCasa ?? m.scoreHome ?? null,
+        awayScore: m.away?.score ?? m.placarVisitante ?? m.golsVisitante ?? m.scoreAway ?? null,
+        minute: m.minute ?? m.tempo ?? m.minuto ?? (m.status === 'live' ? 'AO VIVO' : null),
+        status: m.status ?? m.eventStatus ?? m.condicao ?? m.fase ?? null,
+        startAt: m.startAt ?? m.dataHora ?? m.data ?? m.date ?? m.inicio ?? null,
+        isLive: Boolean(m.isLive ?? m.live ?? (String(m.status ?? '').toLowerCase().includes('ao vivo'))),
+        isUpcoming: Boolean(m.isUpcoming ?? m.upcoming ?? (String(m.status ?? '').toLowerCase().includes('agora') === false && String(m.status ?? '').toLowerCase().includes('ao vivo') === false)),
+        url: m.url ?? m.link ?? m.mapa ?? null,
+      };
+    }
+
+    function renderMatchCard(m) {
+      const x = guessMatchFields(m);
+      const title = `${safeText(x.homeName)} x ${safeText(x.awayName)}`;
+      const score = (x.homeScore ?? x.awayScore) ? `${safeText(x.homeScore)} - ${safeText(x.awayScore)}` : '—';
+      const league = safeText(x.leagueName);
+      const minute = x.isLive ? safeText(x.minute ?? x.status ?? 'AO VIVO') : fmtDate(x.startAt);
+      const tag = x.isLive ? 'Ao vivo' : 'Jogo';
+
+      const card = document.createElement('button');
+      card.type = 'button';
+      card.className = 'matchCard';
+      card.setAttribute('role', 'listitem');
+      card.dataset.matchId = x.id ?? '';
+
+      card.innerHTML = `
+        <div class="matchCard__top">
+          <div class="matchCard__tag ${x.isLive ? 'is-live' : ''}">${tag}</div>
+          <div class="matchCard__league">${league}</div>
+        </div>
+
+        <div class="matchCard__mid">
+          <div class="matchTeams">
+            <div class="teamRow">
+              <div class="teamRow__name">${safeText(x.homeName)}</div>
+            </div>
+            <div class="teamRow teamRow--score">
+              <div class="teamRow__score">${score}</div>
+            </div>
+            <div class="teamRow">
+              <div class="teamRow__name">${safeText(x.awayName)}</div>
+            </div>
+          </div>
+        </div>
+
+        <div class="matchCard__bottom">
+          <div class="matchCard__minute">${minute}</div>
+          <div class="chev" aria-hidden="true">›</div>
+        </div>
+
+        <span class="srOnly">${title}</span>
+      `;
+
+      card.addEventListener('click', () => selectMatch(m));
+      return card;
+    }
+
+    function selectMatch(m) {
+      state.selectedMatch = m;
+      els.detailSkeleton.style.display = 'none';
+      els.detailContent.hidden = false;
+
+      const x = guessMatchFields(m);
+      els.detailHome.querySelector('.team__name').textContent = safeText(x.homeName);
+      els.detailAway.querySelector('.team__name').textContent = safeText(x.awayName);
+      els.detailHome.querySelector('.team__score').textContent = x.homeScore ?? x.homeScore === 0 ? x.homeScore : '—';
+      els.detailAway.querySelector('.team__score').textContent = x.awayScore ?? x.awayScore === 0 ? x.awayScore : '—';
+
+      els.detailMinute.textContent = x.isLive ? safeText(x.minute ?? x.status ?? 'AO VIVO') : '—';
+      els.detailLeague.textContent = safeText(x.leagueName);
+      els.detailDate.textContent = fmtDate(x.startAt);
+
+      const url = x.url;
+      els.openInNewTab.disabled = !url;
+      els.openInNewTab.onclick = url ? () => window.open(url, '_blank', 'noopener,noreferrer') : null;
+
+      els.apiHint.textContent = 'Clique nos cartões para ver detalhes.';
+    }
+
+    function applyFiltersAndRender() {
+      let list = Array.isArray(state.matches) ? state.matches.slice() : [];
+
+      // league
+      if (state.leagueId) {
+        list = list.filter(m => {
+          const x = guessMatchFields(m);
+          return String(x.leagueId ?? '') === String(state.leagueId);
+        });
+      }
+
+      // tab
+      if (state.tab === 'live') list = list.filter(m => guessMatchFields(m).isLive);
+      if (state.tab === 'upcoming') list = list.filter(m => !guessMatchFields(m).isLive);
+
+      // search
+      const q = normalizeStr(state.query);
+      if (q) {
+        list = list.filter(m => {
+          const x = guessMatchFields(m);
+          const blob = [x.homeName, x.awayName, x.leagueName, x.status].map(normalizeStr).join(' ');
+          return blob.includes(q);
+        });
+      }
+
+      // sort
+      const dir = state.sort.endsWith('_asc') ? 1 : -1;
+      const key = 'startAt';
+      list.sort((a, b) => {
+        const da = new Date(guessMatchFields(a)[key] ?? guessMatchFields(a).startAt ?? 0).getTime();
+        const db = new Date(guessMatchFields(b)[key] ?? guessMatchFields(b).startAt ?? 0).getTime();
+        return (da - db) * dir;
+      });
+
+      els.matchesGrid.innerHTML = '';
+
+      if (!list.length) {
+        els.emptyState.hidden = false;
+        return;
+      }
+
+      els.emptyState.hidden = true;
+
+      // Render em lote simples
+      const frag = document.createDocumentFragment();
+      for (const m of list.slice(0, 60)) frag.appendChild(renderMatchCard(m));
+      els.matchesGrid.appendChild(frag);
+    }
+
+    async function fetchJson(url) {
+      const res = await fetch(url, { method: 'GET', headers: { 'Accept': 'application/json' } });
+      if (!res.ok) {
+        const text = await res.text().catch(() => '');
+        throw new Error(`HTTP ${res.status} ${res.statusText} - ${text.slice(0, 120)}`);
+      }
+      return res.json();
+    }
+
+    // Tenta endpoints comuns.
+    async function bootstrap() {
+      setStatus('Carregando ligas...', 'neutral');
+      els.apiHint.textContent = 'Tentando detectar endpoints da API...';
+
+      const candidates = [
+        // ligas
+        'leagues',
+        'ligas',
+        'competicoes',
+        'competicoes/ligas',
+        'campeonatos',
+        'tournaments',
+        // partidas
+      ];
+
+      let leaguesData = null;
+      let leagues = [];
+      let leaguesTried = [];
+
+      for (const ep of candidates) {
+        leaguesTried.push(ep);
+        try {
+          const url = API_BASE + ep;
+          const data = await fetchJson(url);
+          leaguesData = data;
+          const arr = Array.isArray(data) ? data : (data?.data ?? data?.leagues ?? data?.items ?? []);
+          if (Array.isArray(arr) && arr.length) {
+            leagues = arr;
+            break;
+          }
+        } catch (e) {
+          // segue
+        }
+      }
+
+      if (!leagues.length) {
+        // fallback: sem ligas
+        els.leagueSelect.innerHTML = `<option value="">Todas</option>`;
+        els.leagueSelect.disabled = false;
+        state.leagues = [];
+        setStatus('Sem endpoint de ligas detectado', 'neutral');
+      } else {
+        state.leagues = leagues;
+        const options = [`<option value="">Todas</option>`].concat(
+          leagues.map(l => {
+            const id = l.id ?? l.leagueId ?? l.campeonatoId ?? l.idCampeonato ?? l.slug ?? '';
+            const name = l.name ?? l.leagueName ?? l.campeonato ?? l.nomeCampeonato ?? l.tournament ?? '';
+            return `<option value="${id}">${name}</option>`;
+          })
+        );
+        els.leagueSelect.innerHTML = options.join('');
+        els.leagueSelect.disabled = false;
+        setStatus('Pronto', 'ok');
+      }
+
+      // partidas
+      setStatus('Carregando partidas...', 'neutral');
+      els.apiHint.textContent = 'Tentando detectar endpoint de partidas...';
+
+      const matchEndpoints = [
+        'matches',
+        'partidas',
+        'jogos',
+        'live',
+        'live/matches',
+        'ao-vivo',
+        'livejogos',
+        'games',
+      ];
+
+      let matches = [];
+      for (const ep of matchEndpoints) {
+        try {
+          const url = API_BASE + ep;
+          const data = await fetchJson(url);
+          const arr = Array.isArray(data) ? data : (data?.data ?? data?.matches ?? data?.events ?? data?.items ?? []);
+          if (Array.isArray(arr) && arr.length) {
+            matches = arr;
+            break;
+          }
+        } catch (e) {
+          // segue
+        }
+      }
+
+      // If still empty, show but keep UI alive
+      state.matches = matches;
+      if (!matches.length) {
+        setStatus('Não foi possível carregar partidas', 'err');
+        els.apiHint.textContent = 'A API pode usar endpoints diferentes/parametrizados. Ajuste os endpoints em bootstrap().';
+      } else {
+        setStatus('Ao vivo atualizado', 'ok');
+      }
+
+      applyFiltersAndRender();
+    }
+
+    function bindUi() {
+      for (const t of els.tabs) {
+        t.addEventListener('click', () => {
+          els.tabs.forEach(x => x.classList.remove('is-active'));
+          t.classList.add('is-active');
+          state.tab = t.dataset.tab;
+          applyFiltersAndRender();
+        });
+      }
+
+      els.leagueSelect.addEventListener('change', () => {
+        state.leagueId = els.leagueSelect.value;
+        applyFiltersAndRender();
+      });
+
+      els.searchInput.addEventListener('input', () => {
+        state.query = els.searchInput.value;
+        applyFiltersAndRender();
+      });
+
+      els.sortSelect.addEventListener('change', () => {
+        state.sort = els.sortSelect.value;
+        applyFiltersAndRender();
+      });
+
+      els.refreshBtn.addEventListener('click', async () => {
+        try {
+          els.detailSkeleton.style.display = '';
+          els.detailContent.hidden = true;
+          setStatus('Atualizando...', 'neutral');
+          await bootstrap();
+          applyFiltersAndRender();
+          if (state.matches?.length) selectMatch(state.matches[0]);
+        } catch (e) {
+          setStatus('Falha ao atualizar', 'err');
+          els.apiHint.textContent = String(e?.message ?? e);
+        }
+      });
+    }
+
+    bindUi();
+
+    // default skeleton
+    setStatus('Carregando...', 'neutral');
+    // kick
+    bootstrap().catch((e) => {
+      setStatus('Erro ao iniciar', 'err');
+      els.apiHint.textContent = String(e?.message ?? e);
+    });
+  </script>
+</body>
+</html>
+
